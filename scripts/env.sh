@@ -8,7 +8,7 @@ IMAGE_PLATFORMS=(linux/amd64)
 export IMAGE_DOCKER_ENDPOINT=${IMAGE_DOCKER_ENDPOINT:-}
 # Empty for Rust-only apps; workflow selection of runs-on is fixed per variant.
 export NODE_VERSION=""
-export RUST_VERSION=1.100.0
+export RUST_VERSION=1.100.1
 export RUST_IMAGE=rust:1.100-alpine3.24
 export XX_IMAGE=tonistiigi/xx:1.10.0
 export SCCACHE_VERSION=0.20.1
