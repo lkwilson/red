@@ -40,7 +40,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     sccache --show-stats; \
     xx-verify --static "/app/target/$target/release/$APP_NAME"; \
     mkdir /out; cp "/app/target/$target/release/$APP_NAME" /out/app
-FROM alpine:3.24
+FROM alpine:3.25
 WORKDIR /app
 COPY --from=builder --chmod=755 /out/app /app/bin/app
 CMD ["/app/bin/app"]
