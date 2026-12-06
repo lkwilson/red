@@ -29,7 +29,7 @@ use axum::{
     Json, Router,
 };
 use futures::{AsyncBufReadExt, StreamExt};
-use k8s_openapi::api::apps::v1::Deployment;
+use k8s_openapi::api::apps::v1::StatefulSet;
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, ListParams, LogParams};
 use kube::{Client, Config};
@@ -66,6 +66,10 @@ const LOKI_LIMIT_CAP: usize = 5000;
 /// the request as ambiguous.
 const MC_CONTAINER: &str = "minecraft-server";
 
+/// StatefulSet label set by the mc chart: `on` (always up), `off` (stopped), or
+/// `auto` (mc-router wakes it on join and scales it to 0 when idle).
+const MODE_LABEL: &str = "mc.endsy.me/mode";
+
 struct McState {
     /// None if no k8s client could be built (e.g. `cargo run` with no
     /// kubeconfig); handlers then report unavailable instead of failing.
@@ -83,10 +87,13 @@ struct McState {
 /// One row of the mc-ui server list.
 #[derive(Serialize)]
 struct ServerInfo {
-    /// Server name without the `mc-` deployment prefix (e.g. `bolty`).
+    /// Server name without the `mc-` StatefulSet prefix (e.g. `bolty`).
     name: String,
     /// True when scaled to >= 1 replica.
     enabled: bool,
+    /// Chart mode: `on`, `off`, or `auto`. An `auto` server at 0 replicas is
+    /// asleep (joining wakes it), not off.
+    mode: String,
     /// Desired replicas.
     replicas: i32,
     /// Ready replicas.
@@ -128,15 +135,23 @@ async fn build_client() -> Result<Client> {
     Ok(Client::try_from(config)?)
 }
 
-/// List every mc server from its Deployment (so scaled-to-0 servers still show),
-/// joined with its running pod for name + phase.
+/// The chart's mode label, falling back to what the replica count implies for
+/// StatefulSets that predate the label.
+fn server_mode(labels: Option<&BTreeMap<String, String>>, replicas: i32) -> String {
+    labels
+        .and_then(|l| l.get(MODE_LABEL).cloned())
+        .unwrap_or_else(|| if replicas > 0 { "on" } else { "off" }.to_string())
+}
+
+/// List every mc server from its StatefulSet (so scaled-to-0 servers still
+/// show), joined with its running pod for name + phase.
 async fn list_servers(client: &Client, ns: &str) -> Result<Vec<ServerInfo>> {
-    let deploys: Api<Deployment> = Api::namespaced(client.clone(), ns);
+    let sets: Api<StatefulSet> = Api::namespaced(client.clone(), ns);
     let pods: Api<Pod> = Api::namespaced(client.clone(), ns);
-    let dlist = deploys.list(&ListParams::default()).await?;
+    let slist = sets.list(&ListParams::default()).await?;
     let plist = pods.list(&ListParams::default()).await?;
 
-    // Index pods by their `app` label (== the deployment name, `mc-<name>`).
+    // Index pods by their `app` label (== the StatefulSet name, `mc-<name>`).
     let mut pod_by_app: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
     for p in plist {
         let app = p
@@ -151,7 +166,7 @@ async fn list_servers(client: &Client, ns: &str) -> Result<Vec<ServerInfo>> {
     }
 
     let mut out = Vec::new();
-    for d in dlist {
+    for d in slist {
         let Some(dname) = d.metadata.name.clone() else {
             continue;
         };
@@ -168,9 +183,11 @@ async fn list_servers(client: &Client, ns: &str) -> Result<Vec<ServerInfo>> {
             Some((p, ph)) => (Some(p.clone()), ph.clone()),
             None => (None, None),
         };
+        let mode = server_mode(d.metadata.labels.as_ref(), replicas);
         out.push(ServerInfo {
             name,
             enabled: replicas > 0,
+            mode,
             replicas,
             ready,
             pod,
@@ -610,6 +627,15 @@ mod tests {
         ]
       }
     }"#;
+
+    #[test]
+    fn mode_prefers_label_then_replicas() {
+        let mut labels = BTreeMap::new();
+        labels.insert(MODE_LABEL.to_string(), "auto".to_string());
+        assert_eq!(server_mode(Some(&labels), 0), "auto");
+        assert_eq!(server_mode(None, 1), "on");
+        assert_eq!(server_mode(None, 0), "off");
+    }
 
     #[test]
     fn groups_by_boot_sorts_newest_first_and_tails() {

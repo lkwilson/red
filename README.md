@@ -37,7 +37,7 @@ startup instructions and supported protocols.
 **mc scope** (`src/mc.rs`, in-cluster k8s client + RCON) — the Minecraft control
 panel behind `mc-ui`:
 
-- `GET /api/mc/servers` — list mc servers (from their Deployments/pods in ns `mc`).
+- `GET /api/mc/servers` — list mc servers (from their StatefulSets/pods in ns `mc`), each with its chart `mode` (`on`/`off`/`auto`).
 - `GET /api/mc/servers/:name/logs` — **WebSocket** streaming the live pod log
   (k8s `log_stream`, `minecraft-server` container).
 - `GET /api/mc/servers/:name/rcon` — bidirectional **WebSocket** RCON console;
