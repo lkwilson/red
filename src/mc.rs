@@ -1,6 +1,7 @@
 //! Minecraft control-panel endpoints — the `/api/mc/*` scope, consumed by
 //! `mc-ui`. Lets an operator, per server: list the running pods, tail the live
-//! server log, and drive an interactive RCON console.
+//! server log, drive an interactive RCON console, and (see `control`) wake, sleep,
+//! pause and resume it, and roll it back to a restore point.
 //!
 //! red runs as an in-cluster pod, so it reaches the k8s API via its mounted
 //! ServiceAccount (`red`, least-privilege — see home-infra
@@ -12,6 +13,8 @@
 //!
 //! Config (env, injected by the Deployment; sane defaults match the mc chart):
 //!   MC_NAMESPACE (mc), RCON_PORT (25575), RCON_PASSWORD (minecraft).
+
+mod control;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -25,7 +28,7 @@ use axum::{
     },
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use futures::{AsyncBufReadExt, StreamExt};
@@ -82,6 +85,8 @@ struct McState {
     loki_url: String,
     /// Shared HTTP client for Loki, timeout-capped once (see `LOKI_TIMEOUT`).
     http: reqwest::Client,
+    /// In-flight actions + restore point cache.
+    control: control::Control,
 }
 
 /// One row of the mc-ui server list.
@@ -102,6 +107,12 @@ struct ServerInfo {
     pod: Option<String>,
     /// Pod phase (Running / Pending / ...), if a pod exists.
     phase: Option<String>,
+    /// Joining won't wake it until it is resumed.
+    paused: bool,
+    /// A restore is running or didn't finish; the world may not be whole.
+    restoring: bool,
+    /// Latest action since red booted, if any.
+    operation: Option<control::Operation>,
 }
 
 fn env_or(key: &str, default: &str) -> String {
@@ -145,11 +156,20 @@ fn server_mode(labels: Option<&BTreeMap<String, String>>, replicas: i32) -> Stri
 
 /// List every mc server from its StatefulSet (so scaled-to-0 servers still
 /// show), joined with its running pod for name + phase.
-async fn list_servers(client: &Client, ns: &str) -> Result<Vec<ServerInfo>> {
+async fn list_servers(client: &Client, state: &McState) -> Result<Vec<ServerInfo>> {
+    let ns = &state.namespace;
     let sets: Api<StatefulSet> = Api::namespaced(client.clone(), ns);
     let pods: Api<Pod> = Api::namespaced(client.clone(), ns);
     let slist = sets.list(&ListParams::default()).await?;
     let plist = pods.list(&ListParams::default()).await?;
+
+    // Only decorates the list, so a failure here shouldn't blank the whole panel.
+    let flags = control::service_flags(client, ns)
+        .await
+        .unwrap_or_else(|err| {
+            warn!("mc: can't read paused servers: {err:#}");
+            Default::default()
+        });
 
     // Index pods by their `app` label (== the StatefulSet name, `mc-<name>`).
     let mut pod_by_app: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
@@ -184,7 +204,11 @@ async fn list_servers(client: &Client, ns: &str) -> Result<Vec<ServerInfo>> {
             None => (None, None),
         };
         let mode = server_mode(d.metadata.labels.as_ref(), replicas);
+        let state_flags = flags.get(&dname).copied().unwrap_or_default();
         out.push(ServerInfo {
+            paused: state_flags.paused,
+            restoring: state_flags.restoring,
+            operation: state.control.operation(&name),
             name,
             enabled: replicas > 0,
             mode,
@@ -203,7 +227,7 @@ async fn handle_servers(State(state): State<Arc<McState>>) -> Response {
     let Some(client) = state.client.clone() else {
         return unavailable();
     };
-    match list_servers(&client, &state.namespace).await {
+    match list_servers(&client, &state).await {
         Ok(servers) => Json(servers).into_response(),
         Err(err) => bad_gateway(&err),
     }
@@ -583,6 +607,7 @@ pub async fn setup_mc(app: Router) -> Result<Router> {
         rcon_password: env_or("RCON_PASSWORD", "minecraft"),
         loki_url: env_or("LOKI_URL", "http://loki.monitoring.svc.cluster.local:3100"),
         http,
+        control: control::Control::default(),
     });
 
     let mc = Router::new()
@@ -590,6 +615,11 @@ pub async fn setup_mc(app: Router) -> Result<Router> {
         .route("/api/mc/servers/:name/logs", get(logs_ws))
         .route("/api/mc/servers/:name/rcon", get(rcon_ws))
         .route("/api/mc/servers/:name/history", get(history))
+        .route("/api/mc/servers/:name/action", post(control::handle_action))
+        .route(
+            "/api/mc/servers/:name/restore-points",
+            get(control::handle_restore_points),
+        )
         .with_state(state);
 
     Ok(app.merge(mc))

@@ -14,7 +14,7 @@ axum = { version = "0.6", features = ["ws"] }
 # In-cluster k8s client for the /api/mc/* scope (list mc pods, stream pod logs).
 # Versions + feature set match hub (hub/src/ops.rs); rustls-tls keeps the static
 # musl build openssl-free.
-kube = { version = "0.97", default-features = false, features = ["client", "rustls-tls"] }
+kube = { version = "0.97", default-features = false, features = ["client", "rustls-tls", "ws"] }
 k8s-openapi = { version = "0.23", features = ["v1_30"] }
 # kube's log_stream yields a futures-io AsyncBufRead; futures gives us its
 # AsyncBufReadExt::lines() + StreamExt to forward lines to the log WebSocket.

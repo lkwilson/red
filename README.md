@@ -37,7 +37,7 @@ startup instructions and supported protocols.
 **mc scope** (`src/mc.rs`, in-cluster k8s client + RCON) — the Minecraft control
 panel behind `mc-ui`:
 
-- `GET /api/mc/servers` — list mc servers (from their StatefulSets/pods in ns `mc`), each with its chart `mode` (`on`/`off`/`auto`).
+- `GET /api/mc/servers` — list mc servers (from their StatefulSets/pods in ns `mc`), each with its chart `mode` (`on`/`off`/`auto`), whether it is `paused` or `restoring`, and its latest `operation`.
 - `GET /api/mc/servers/:name/logs` — **WebSocket** streaming the live pod log
   (k8s `log_stream`, `minecraft-server` container).
 - `GET /api/mc/servers/:name/rcon` — bidirectional **WebSocket** RCON console;
@@ -50,9 +50,30 @@ panel behind `mc-ui`:
   `{ "boots": [ { pod, id, startMs, endMs, lines } ] }`, newest boot first, each
   boot's `lines` a chronological tail. Only needs Loki (not the k8s client), so
   a scaled-to-0 server still returns history. Loki errors -> `502`.
+- `POST /api/mc/servers/:name/action` — `{"action": ...}`, `auto` servers only.
+  Returns `202`; follow `operation` in the server list. `409` if the server can't
+  do that right now.
+  - `wake` / `sleep` — scale to 1 / 0. Joining still wakes a sleeping server.
+  - `pause` — scale to 0 and set `mc-router.itzg.me/autoScaleUp: "false"` on the
+    game Service, so joining doesn't wake it. `resume` undoes that, and doesn't
+    boot the server.
+  - `restore` (with `"point": "<id>"`) — paused servers only. A Job runs
+    `src/mc/world.sh`: save the current world as a new restore point, unpack
+    the chosen one beside it, then swap it in. Jars, logs and the image's
+    top-level dotfiles are kept as they are. If it dies mid-swap,
+    `mc.endsy.me/restoring` stays on the Service and only another restore is
+    allowed.
+  - `checkpoint` — save a restore point and leave the server as it was. Running:
+    `backup now` in the backup sidecar, trusted only if restic confirms the
+    snapshot. Stopped: a Job backs up the files with the world mounted read-only;
+    joins don't wake the server while it runs.
+- `GET /api/mc/servers/:name/restore-points` — the server's restic snapshots,
+  newest first, as `{ "points": [ { id, time, sizeBytes } ] }`. Runs a short
+  `restic snapshots` Job, so it works on sleeping servers too; cached for 60s.
 
 The mc scope needs an in-cluster ServiceAccount with least-privilege access to ns
-`mc` (pods + pods/log): `home/red`, RBAC in home-infra
+`mc` (read pods/logs/services; exec, scale, annotate Services and create Jobs
+for the two endpoints above): `home/red`, RBAC in home-infra
 `clusters/brew7/apps/configs/red-mc-rbac.yaml`. Running locally without a
 kubeconfig, `/api/mc/*` reports `503` and countdown still works. Config is via
 env (`MC_NAMESPACE`, `RCON_PORT`, `RCON_PASSWORD`; defaults match the mc chart).
