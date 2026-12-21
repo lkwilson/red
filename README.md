@@ -38,7 +38,7 @@ startup instructions and supported protocols.
 list behind the `food` UI (`~/w/food`; its `docs/api.md` has the JSON shapes):
 
 - `GET|POST /api/food/recipes`, `GET|PUT|PATCH|DELETE /api/food/recipes/:id`,
-  `POST /api/food/recipes/:id/tunings`. Recipes are open JSON documents; only
+  `POST /api/food/recipes/:id/{tunings,corrections}`. Recipes are open JSON documents; only
   `title` is required, and `original` can't change once set.
 - `GET|POST /api/food/inbox`, `DELETE /api/food/inbox/:id` — raw text waiting for
   an LLM to fold into recipes.

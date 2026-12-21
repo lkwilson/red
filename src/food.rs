@@ -161,27 +161,28 @@ fn merge_patch(target: &mut Document, patch: Document) {
 fn keep_original(old: &Document, new: &Document) -> FoodResult<()> {
     match old.get("original") {
         Some(original) if new.get("original") != Some(original) => Err(FoodError::Conflict(
-            "original can't be changed or removed once set; edit the other fields, or \
-             delete the recipe and save it again"
+            "original can't be changed or removed once set; if it was saved wrong, POST what \
+             was wrong to the recipe's corrections"
                 .to_string(),
         )),
         _ => Ok(()),
     }
 }
 
-/// Appends to `tunings`. A bare string is shorthand for `{ "text": ... }`.
-fn push_tuning(doc: &mut Document, tuning: Value, now: i64) -> FoodResult<()> {
-    let mut tuning = match tuning {
+/// Appends to one of a recipe's logs, `tunings` or `corrections`. A bare string is
+/// shorthand for `{ "text": ... }`.
+fn push_entry(doc: &mut Document, log: &str, entry: Value, now: i64) -> FoodResult<()> {
+    let mut entry = match entry {
         Value::String(text) if !text.trim().is_empty() => {
             Document::from_iter([("text".to_string(), Value::String(text))])
         }
-        Value::Object(tuning) if !tuning.is_empty() => tuning,
-        _ => return invalid("a tuning is a non-empty string or object"),
+        Value::Object(entry) if !entry.is_empty() => entry,
+        _ => return invalid("an entry is a non-empty string or object"),
     };
-    tuning.insert("added_ms".to_string(), now.into());
-    match doc.entry("tunings").or_insert_with(|| json!([])) {
-        Value::Array(tunings) => tunings.push(Value::Object(tuning)),
-        _ => return invalid("this recipe's tunings field is not a list"),
+    entry.insert("added_ms".to_string(), now.into());
+    match doc.entry(log).or_insert_with(|| json!([])) {
+        Value::Array(entries) => entries.push(Value::Object(entry)),
+        _ => return invalid(format!("this recipe's {log} field is not a list")),
     }
     Ok(())
 }
@@ -278,16 +279,29 @@ async fn patch_recipe(
     save_recipe(&mut food.conn, &id, created_ms(&doc), doc).await
 }
 
-async fn add_tuning(
-    State(mut food): State<Food>,
-    Path(id): Path<String>,
-    Json(tuning): Json<Value>,
-) -> FoodResult<impl IntoResponse> {
+async fn add_entry(mut food: Food, id: &str, log: &str, entry: Value) -> FoodResult<Response> {
     let _guard = food.write.lock().await;
-    let mut doc = load_recipe(&mut food.conn, &id).await?;
-    push_tuning(&mut doc, tuning, now_ms())?;
-    let saved = save_recipe(&mut food.conn, &id, created_ms(&doc), doc).await?;
-    Ok((StatusCode::CREATED, saved))
+    let mut doc = load_recipe(&mut food.conn, id).await?;
+    push_entry(&mut doc, log, entry, now_ms())?;
+    let saved = save_recipe(&mut food.conn, id, created_ms(&doc), doc).await?;
+    Ok((StatusCode::CREATED, saved).into_response())
+}
+
+async fn add_tuning(
+    State(food): State<Food>,
+    Path(id): Path<String>,
+    Json(entry): Json<Value>,
+) -> FoodResult<Response> {
+    add_entry(food, &id, "tunings", entry).await
+}
+
+/// Fixes to a badly captured `original`, kept beside it.
+async fn add_correction(
+    State(food): State<Food>,
+    Path(id): Path<String>,
+    Json(entry): Json<Value>,
+) -> FoodResult<Response> {
+    add_entry(food, &id, "corrections", entry).await
 }
 
 async fn delete_recipe(
@@ -315,6 +329,7 @@ pub async fn setup_food(app: Router) -> Result<Router> {
                 .delete(delete_recipe),
         )
         .route("/api/food/recipes/:id/tunings", post(add_tuning))
+        .route("/api/food/recipes/:id/corrections", post(add_correction))
         .merge(grocery::routes())
         .merge(inbox::routes())
         .with_state(food);
@@ -390,10 +405,16 @@ mod tests {
     }
 
     #[test]
-    fn tunings_append_and_never_overwrite() {
+    fn log_entries_append_and_never_overwrite() {
         let mut target = doc(json!({ "title": "Chili" }));
-        assert!(push_tuning(&mut target, json!("less salt"), 1).is_ok());
-        assert!(push_tuning(&mut target, json!({ "text": "more heat", "by": "L" }), 2).is_ok());
+        assert!(push_entry(&mut target, "tunings", json!("less salt"), 1).is_ok());
+        assert!(push_entry(
+            &mut target,
+            "tunings",
+            json!({ "text": "more heat", "by": "L" }),
+            2
+        )
+        .is_ok());
         assert_eq!(
             target.get("tunings"),
             Some(&json!([
@@ -401,8 +422,8 @@ mod tests {
                 { "text": "more heat", "by": "L", "added_ms": 2 }
             ]))
         );
-        assert!(push_tuning(&mut target, json!(""), 3).is_err());
+        assert!(push_entry(&mut target, "tunings", json!(""), 3).is_err());
         let mut odd = doc(json!({ "title": "x", "tunings": "freeform" }));
-        assert!(push_tuning(&mut odd, json!("y"), 1).is_err());
+        assert!(push_entry(&mut odd, "tunings", json!("y"), 1).is_err());
     }
 }
