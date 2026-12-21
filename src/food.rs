@@ -156,6 +156,19 @@ fn merge_patch(target: &mut Document, patch: Document) {
     }
 }
 
+/// `original` is the recipe as first published. It can be added later, but once
+/// set it never changes, so there is always something to compare against.
+fn keep_original(old: &Document, new: &Document) -> FoodResult<()> {
+    match old.get("original") {
+        Some(original) if new.get("original") != Some(original) => Err(FoodError::Conflict(
+            "original can't be changed or removed once set; edit the other fields, or \
+             delete the recipe and save it again"
+                .to_string(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Appends to `tunings`. A bare string is shorthand for `{ "text": ... }`.
 fn push_tuning(doc: &mut Document, tuning: Value, now: i64) -> FoodResult<()> {
     let mut tuning = match tuning {
@@ -247,6 +260,7 @@ async fn replace_recipe(
 ) -> FoodResult<Json<Document>> {
     let _guard = food.write.lock().await;
     let old = load_recipe(&mut food.conn, &id).await?;
+    keep_original(&old, &doc)?;
     save_recipe(&mut food.conn, &id, created_ms(&old), doc).await
 }
 
@@ -257,8 +271,10 @@ async fn patch_recipe(
 ) -> FoodResult<Json<Document>> {
     patch.retain(|key, _| !SERVER_FIELDS.contains(&key.as_str()));
     let _guard = food.write.lock().await;
-    let mut doc = load_recipe(&mut food.conn, &id).await?;
+    let old = load_recipe(&mut food.conn, &id).await?;
+    let mut doc = old.clone();
     merge_patch(&mut doc, patch);
+    keep_original(&old, &doc)?;
     save_recipe(&mut food.conn, &id, created_ms(&doc), doc).await
 }
 
@@ -359,6 +375,18 @@ mod tests {
                 "oven": { "f": 425, "rack": "middle" }, "new": { "a": 1 }
             })
         );
+    }
+
+    #[test]
+    fn original_is_write_once() {
+        let bare = doc(json!({ "title": "Chili" }));
+        let saved = doc(json!({ "title": "Chili", "original": { "salt": "2 tsp" } }));
+        let edited = doc(json!({ "title": "Mild chili", "original": { "salt": "2 tsp" } }));
+        let altered = doc(json!({ "title": "Chili", "original": { "salt": "1 tsp" } }));
+        assert!(keep_original(&bare, &saved).is_ok());
+        assert!(keep_original(&saved, &edited).is_ok());
+        assert!(keep_original(&saved, &altered).is_err());
+        assert!(keep_original(&saved, &bare).is_err());
     }
 
     #[test]
