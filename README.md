@@ -34,6 +34,19 @@ startup instructions and supported protocols.
 
 - `GET|POST /api/countdown/countdowns`, `GET|DELETE /api/countdown/countdowns/:name`.
 
+**food scope** (`src/food.rs`, redis-backed) — recipes and a King Soopers grocery
+list behind the `food` UI (`~/w/food`; its `docs/api.md` has the JSON shapes):
+
+- `GET|POST /api/food/recipes`, `GET|PUT|PATCH|DELETE /api/food/recipes/:id`,
+  `POST /api/food/recipes/:id/tunings`. Recipes are open JSON documents; only
+  `title` is required.
+- `GET /api/food/products`, `PUT|DELETE /api/food/products/:upc` — exact products
+  and the ingredient names each one covers.
+- `GET|POST /api/food/grocery`, `PATCH|DELETE /api/food/grocery/:id`,
+  `DELETE /api/food/grocery/checked`.
+
+It never calls King Soopers; an agent looks products up while planning.
+
 **mc scope** (`src/mc.rs`, in-cluster k8s client + RCON) — the Minecraft control
 panel behind `mc-ui`:
 

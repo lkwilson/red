@@ -5,7 +5,8 @@ use tokio::task::JoinSet;
 use tracing::info;
 
 use crate::{
-    countdowns::setup_countdowns, herd::setup_herd, mc::setup_mc, systems::setup_systems, Config,
+    countdowns::setup_countdowns, food::setup_food, herd::setup_herd, mc::setup_mc,
+    systems::setup_systems, Config,
 };
 
 async fn root() -> impl IntoResponse {
@@ -23,6 +24,7 @@ pub async fn start_server(join_set: &mut JoinSet<Result<()>>, config: Config) ->
     let app = setup_countdowns(app).await?;
     let app = setup_mc(app).await?;
     let app = setup_systems(app).await?;
+    let app = setup_food(app).await?;
     let app = setup_herd(app);
     let app = crate::codex::setup_codex(app)?;
 
