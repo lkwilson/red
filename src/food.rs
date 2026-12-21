@@ -7,11 +7,14 @@
 //! King Soopers product. Nothing here talks to King Soopers: whoever plans the
 //! shop looks products up and saves them.
 //!
+//! `inbox.rs` holds raw text waiting for an LLM to fold in.
+//!
 //! Redis keys (namespace `food:`): `food:recipes` (hash `id -> document`),
 //! `food:products` (hash `upc -> product`), `food:grocery` (hash `id -> line`),
-//! `food:grocery:next_id` (counter).
+//! `food:inbox` (hash `id -> note`), and `food:{grocery,inbox}:next_id` (counters).
 
 mod grocery;
+mod inbox;
 
 use anyhow::Result;
 use axum::{
@@ -297,6 +300,7 @@ pub async fn setup_food(app: Router) -> Result<Router> {
         )
         .route("/api/food/recipes/:id/tunings", post(add_tuning))
         .merge(grocery::routes())
+        .merge(inbox::routes())
         .with_state(food);
     Ok(app.merge(routes))
 }
