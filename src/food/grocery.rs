@@ -36,6 +36,12 @@ struct ProductInput {
     /// Ingredient names this product is the pick for, normalized.
     #[serde(default)]
     ingredients: Vec<String>,
+    /// Someone thinks this pick or its details are wrong and wants it looked at.
+    #[serde(default)]
+    flagged: bool,
+    /// Free text about the product, such as why it was flagged.
+    #[serde(default)]
+    comment: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -48,6 +54,10 @@ struct Product {
     aisle: Option<String>,
     url: Option<String>,
     ingredients: Vec<String>,
+    #[serde(default)]
+    flagged: bool,
+    #[serde(default)]
+    comment: Option<String>,
 }
 
 /// Why a line is on the list. The amount is what a recipe calls for, which is
@@ -159,6 +169,8 @@ fn validate_product(upc: String, input: ProductInput) -> FoodResult<Product> {
         aisle: input.aisle,
         url: input.url,
         ingredients,
+        flagged: input.flagged,
+        comment: input.comment.filter(|text| !text.trim().is_empty()),
     })
 }
 
@@ -446,6 +458,8 @@ mod tests {
             aisle: None,
             url: None,
             ingredients: names.iter().map(|n| n.to_string()).collect(),
+            flagged: false,
+            comment: None,
         }
     }
 
@@ -549,6 +563,8 @@ mod tests {
             aisle: None,
             url: url.map(String::from),
             ingredients: vec![" Onion ".into(), "onion".into()],
+            flagged: false,
+            comment: None,
         };
         assert!(validate_product("4093".into(), input(None)).is_err());
         assert!(validate_product(ONION.into(), input(Some("https://evil.test/"))).is_err());
@@ -558,5 +574,32 @@ mod tests {
                 .map(|p| p.ingredients),
             Some(vec!["onion".to_string()])
         );
+    }
+
+    #[test]
+    fn a_flag_and_comment_are_kept_and_old_products_still_load() -> FoodResult<()> {
+        let input: ProductInput = serde_json::from_value(json!({
+            "brand": "Kroger",
+            "description": "Onion",
+            "size": "1 lb",
+            "flagged": true,
+            "comment": "Wrong aisle",
+        }))?;
+        let flagged = validate_product(ONION.into(), input)?;
+        assert!(flagged.flagged);
+        assert_eq!(flagged.comment.as_deref(), Some("Wrong aisle"));
+
+        let blank: ProductInput = serde_json::from_value(json!({
+            "brand": "Kroger", "description": "Onion", "size": "1 lb", "comment": " ",
+        }))?;
+        assert_eq!(validate_product(ONION.into(), blank)?.comment, None);
+
+        // Saved before these fields existed.
+        let old: Product = serde_json::from_value(json!({
+            "upc": ONION, "brand": "Kroger", "description": "Onion", "size": "1 lb",
+            "aisle": null, "url": null, "ingredients": ["onion"],
+        }))?;
+        assert!(!old.flagged && old.comment.is_none());
+        Ok(())
     }
 }
